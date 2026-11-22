@@ -1005,7 +1005,8 @@ def match_cnx_stack(advisory: dict) -> dict:
         (advisory.get("title_raw") or ""),
         (advisory.get("summary") or ""),
         " ".join(advisory.get("products") or []),
-        (advisory.get("source") or ""),
+        # distro feeds cover thousands of packages: the feed name must not count as "Linux"/"Ubuntu"
+        "" if advisory.get("source") in ("ubuntu", "debian", "redhat") else (advisory.get("source") or ""),
     ]).lower().replace("citirx", "citrix")   # typo seen in a Citrix-authored CVE record
 
     matched_vendors = set()
