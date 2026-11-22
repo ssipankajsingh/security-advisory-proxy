@@ -1000,7 +1000,7 @@ def match_cnx_stack(advisory: dict) -> dict:
     Matches against: advisory vendor, title, summary, affected_products
     """
     text = " ".join([
-        (advisory.get("vendor") or ""),
+        "" if advisory.get("source") in ("ubuntu", "debian", "redhat") else (advisory.get("vendor") or ""),
         (advisory.get("title") or ""),
         (advisory.get("title_raw") or ""),
         (advisory.get("summary") or ""),
