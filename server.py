@@ -840,7 +840,7 @@ CNX_STACK = {
     },
     "oracle": {
         "tier": "server",
-        "products": ["Oracle Linux","WebLogic","Oracle DB","Java","JDK",
+        "products": ["Oracle Linux","WebLogic","Oracle DB","Oracle Database","Java","JDK",
                      "Oracle Linux Server"],
         "eol_products": [
             "WebLogic 10.3","WebLogic 12.2.1.3",
@@ -1042,8 +1042,11 @@ def match_cnx_stack(advisory: dict) -> dict:
     # only when a product in the CNX inventory is named. (Adobe: 542 CVEs, 142 for products
     # in the stack; Experience Manager / ColdFusion / Commerce stay in the feed, untagged.)
     # Only the record's own vendor counts — "Spring for Apache Kafka" is not an Apache/Linux hit.
+    # Same for CNA-published CVE records (Oracle's quarterly CPU lists Hyperion, AutoVue, …).
     source = str(advisory.get("source") or "")
     oem_vendor = source[4:] if source.startswith("oem_") else None
+    if source == "cvelist_github" and str(advisory.get("vendor") or "").lower() in CNX_STACK:
+        oem_vendor = str(advisory["vendor"]).lower()
     if oem_vendor:
         matched_vendors &= product_vendors & {oem_vendor}
         if matched_vendors:
@@ -2988,6 +2991,10 @@ def reconcile_advisory(a: dict) -> dict:
             a["vendor"] = normalise_vendor(meta["vendor"])
     elif a.get("products") and len(clean) != len(a["products"]):
         a["products"] = clean
+
+    # 1b. "installations of Linux Kernel KSMBD" (ZDI boilerplate) -> "Linux Kernel KSMBD"
+    if a.get("products"):
+        a["products"] = [re.sub(r"^(?:the\s+)?(?:affected\s+)?installations?\s+of\s+", "", str(p), flags=re.I) for p in a["products"]]
 
     # 2. Patch status from structured hints (only when nothing better is known)
     if (a.get("patch_status") or "unknown") == "unknown":
