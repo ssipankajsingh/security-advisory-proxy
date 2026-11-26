@@ -1053,6 +1053,15 @@ def match_cnx_stack(advisory: dict) -> dict:
         if matched_vendors:
             matched_tier = CNX_STACK[oem_vendor]["tier"]
 
+    # News articles mention vendors in passing ("Apache Axis", "Microsoft said…"): tag only
+    # when an inventory product is named, not on the vendor name alone.
+    if advisory.get("isNews") and not oem_vendor:
+        strict = {v for kw, v, _ in _CNX_PRODUCT_KEYWORDS      # bare "Apache" = any Apache project
+                  if kw in found and kw != "apache" and (kw not in _CNX_AMBIGUOUS or v in named_vendors)}
+        matched_vendors &= strict
+        if matched_vendors and not any(CNX_STACK[v]["tier"] == matched_tier for v in matched_vendors):
+            matched_tier = CNX_STACK[sorted(matched_vendors)[0]]["tier"]
+
     # Special: Log4j is critical — always flag
     if (oem_vendor in (None, "apache")) and (
             "log4j" in text or "log4shell" in text or "cve-2021-44228" in (advisory.get("cve") or "").lower()):
