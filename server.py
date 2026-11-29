@@ -482,6 +482,14 @@ RESPONSE_STRIP_FIELDS = {
     "severity_corrected_by_nvd",  # internal flag
 }
 
+def _clamp_int(v, default: int, lo: int, hi: int) -> int:
+    """Query/tool parameter -> int within [lo, hi]; junk falls back to the default."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        n = default
+    return max(lo, min(n, hi))
+
 def slim_advisory(a: dict) -> dict:
     """Strip server-internal fields before sending to frontend. Reduces payload ~40%."""
     out = {k: v for k, v in a.items() if k not in RESPONSE_STRIP_FIELDS}
@@ -3460,11 +3468,11 @@ def delete_saved_search(sid):
 @require_auth
 def get_archive():
     items = supa_load_archived(
-        limit    = int(request.args.get("limit",200)),
+        limit    = _clamp_int(request.args.get("limit"), 200, 1, 1000),
         offset   = int(request.args.get("offset",0)),
         severity = request.args.get("severity",""),
         source   = request.args.get("source",""),
-        days_back= int(request.args.get("days",365)))
+        days_back= _clamp_int(request.args.get("days"), 365, 1, 3650))
     return jsonify({"total":len(items),"advisories":items,"source":"archive"})
 
 @app.route("/cve-context/<cve_id>")
@@ -3486,7 +3494,7 @@ def get_cve_context(cve_id:str):
 @app.route("/sla-audit")
 @require_auth
 def get_sla_audit():
-    rows = supa_get_sla_audit(int(request.args.get("days",365)))
+    rows = supa_get_sla_audit(_clamp_int(request.args.get("days"), 365, 1, 3650))
     return jsonify({"total":len(rows),"breaches":rows})
 
 @app.route("/feed-metrics-history")
@@ -5131,7 +5139,7 @@ def v1_advisories():
     Auth: X-API-Key header
     """
     try:
-        limit  = min(int(request.args.get("limit", 50)), 500)
+        limit  = _clamp_int(request.args.get("limit"), 50, 1, 500)
         fmt    = request.args.get("format","json")
         items  = supa_load_advisory_cache()
         items  = _apply_advisory_filters(items, request.args)
@@ -5197,7 +5205,7 @@ def v1_kev():
     Params: limit (default 100, max 500), days (filter by published date)
     """
     try:
-        limit = min(int(request.args.get("limit",100)), 500)
+        limit = _clamp_int(request.args.get("limit"), 100, 1, 500)
         items = supa_load_advisory_cache()
         kev   = [a for a in items if a.get("isKev") or a.get("source","") in ("cisa_kev","vulncheck_kev","CISA KEV")]
         if request.args.get("days"):
@@ -5292,7 +5300,7 @@ def v1_search():
         q = request.args.get("q","").strip()
         if not q:
             return jsonify({"error": "q parameter required"}), 400
-        limit = min(int(request.args.get("limit", 50)), 200)
+        limit = _clamp_int(request.args.get("limit"), 50, 1, 200)
         items = supa_load_advisory_cache()
         items = _apply_advisory_filters(items, request.args)
         # Optionally include archive
@@ -5438,7 +5446,7 @@ def mcp_execute():
 
         # ── Route to handler ──────────────────────────────────────────────
         if tool == "get_advisories":
-            limit = min(int(inp.get("limit", 20)), 100)
+            limit = _clamp_int(inp.get("limit"), 20, 1, 100)
             items = supa_load_advisory_cache()
             # Convert bool inputs (MCP sends actual booleans)
             class _Args:
@@ -5465,7 +5473,7 @@ def mcp_execute():
             result = {"found": bool(match), "advisory": match} if match else {"found": False, "cve_id": cve_id}
 
         elif tool == "get_kev_list":
-            limit = min(int(inp.get("limit",50)), 500)
+            limit = _clamp_int(inp.get("limit"), 50, 1, 500)
             items = supa_load_advisory_cache()
             kev   = [a for a in items if a.get("isKev") or a.get("source","") in ("cisa_kev","vulncheck_kev","CISA KEV")]
             result = {"total": len(kev), "returned": min(len(kev),limit), "advisories": kev[:limit]}
@@ -5492,7 +5500,7 @@ def mcp_execute():
             }
 
         elif tool == "get_cnx_matches":
-            limit    = min(int(inp.get("limit",50)),500)
+            limit    = _clamp_int(inp.get("limit"), 50, 1, 500)
             tier_f   = (inp.get("tier","") or "").lower()
             sev_f    = inp.get("severity","")
             items    = supa_load_advisory_cache()
@@ -5503,7 +5511,7 @@ def mcp_execute():
 
         elif tool == "search_advisories":
             q       = inp.get("q","").strip()
-            limit   = min(int(inp.get("limit",20)), 200)
+            limit   = _clamp_int(inp.get("limit"), 20, 1, 200)
             inc_arc = inp.get("include_archive", False)
             class _Args2:
                 def get(self, k, d=""):
