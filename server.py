@@ -1072,7 +1072,7 @@ def match_cnx_stack(advisory: dict) -> dict:
 
     # Special: Log4j is critical — always flag
     if (oem_vendor in (None, "apache")) and (
-            "log4j" in text or "log4shell" in text or "cve-2021-44228" in (advisory.get("cve") or "").lower()):
+            re.search(r"\blog4(?:j|shell)\b", text) or "cve-2021-44228" in (advisory.get("cve") or "").lower()):
         matched_vendors.add("apache")
         matched_tier = "app"
         is_eol = True
@@ -3139,7 +3139,7 @@ OEM_CNA_SOURCES = {
     "oem_sap":         ("SAP",         "cna@sap.com",                           None),
     "oem_adobe":       ("Adobe",       "psirt@adobe.com",                       None),
     # Apache is CNA for ~350 projects — keep only what's in the CNX stack
-    "oem_apache":      ("Apache",      "security@apache.org",                   r"log4j|tomcat|struts|http server|httpd"),
+    "oem_apache":      ("Apache",      "security@apache.org",                   r"\blog4j\b|\btomcat\b|\bstruts\b|http server|\bhttpd\b"),
     "oem_arista":      ("Arista",      "psirt@arista.com",                      None),
     "oem_brocade":     ("Brocade",     "sirt@brocade.com",                      None),
     "oem_zscaler":     ("Zscaler",     "cve@zscaler.com",                       None),
