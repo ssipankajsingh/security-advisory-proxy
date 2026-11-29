@@ -3049,6 +3049,12 @@ def reconcile_advisory(a: dict) -> dict:
             age = None
         a["epss_status"] = "pending" if age is None or age < 7 else "not_scored"
 
+    # 4a. CISA alert roll-ups: every CVE in "CISA Adds N Known Exploited Vulnerabilities" carried the
+    #     same headline as its title
+    if a.get("source") == "cisa_alerts" and re.match(r"^CISA Adds .* to Catalog", str(a.get("title") or ""), re.I)             and str(a.get("cve") or "").startswith("CVE-"):
+        a.setdefault("title_raw", a["title"])
+        a["title"] = f"{a['cve']} — Known Exploited Vulnerability (CISA alert)"
+
     # 4c. ZDI publishes its own CVSS in the text ("The ZDI has assigned a CVSS rating of 7.8")
     if a.get("cvss") in (None, "") and str(a.get("source") or "").startswith("zdi_"):
         m = re.search(r"CVSS (?:rating|score) of (\d{1,2}(?:\.\d)?)", f"{a.get('summary') or ''} {a.get('description') or ''}")
@@ -3066,7 +3072,9 @@ def reconcile_advisory(a: dict) -> dict:
         score = None
     if score is not None and 0 < score <= 10:
         tier = _cvss_tier(score)
-        if tier != sev and not (is_kev and sev == "Critical"):
+        if is_kev:      # actively exploited: always Critical, whatever the base score
+            tier = "Critical"
+        if tier != sev:
             a.setdefault("source_severity", sev)
             a["severity"] = tier
     elif a.get("source_risk") in _SOURCE_RISK_SEV and a.get("source") == "vuldb" and not is_kev:
@@ -3075,6 +3083,9 @@ def reconcile_advisory(a: dict) -> dict:
         if rs != sev:
             a.setdefault("source_severity", sev)
             a["severity"] = rs
+    if is_kev and a.get("severity") != "Critical":      # also when there is no CVSS yet
+        a.setdefault("source_severity", a.get("severity") or "Unknown")
+        a["severity"] = "Critical"
     return a
 
 
