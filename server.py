@@ -2856,7 +2856,8 @@ def enrich_with_vulncheck(advisories: list) -> list:
 # VulDB (and some aggregators) put structured metadata in RSS categories, which
 # extract_products() turns into products like "Risk: critical", "Remote: Yes".
 _PRODUCT_META_KEYS = {"vendor", "product", "risk", "physical", "local", "remote",
-                      "exploit", "countermeasures", "countermeasure", "cvss", "cve", "vuldb"}
+                      "exploit", "countermeasures", "countermeasure", "cvss", "cve", "vuldb",
+                      "type"}   # "Type: Cloud Software" is a VulDB category, not a product
 _KEV_SOURCES = ("CISA KEV", "cisa_kev", "vulncheck_kev")
 # VulDB's RSS risk scale is problematic / critical / very critical — its "critical" is a
 # mid tier, not CVSS Critical. Mapped conservatively: VulDB alone never yields Critical;
