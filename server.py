@@ -3422,6 +3422,127 @@ def _rss_mb():
     except Exception:
         return None
 
+# ─── LIVE THREAT MAP ──────────────────────────────────────────────────────────
+# Free public feeds only: abuse.ch Feodo Tracker (botnet command servers, with country + malware)
+# and SANS ISC DShield (top scanning/attacking IPs from sensors). Refreshed in the background
+# at most every 15 min; the endpoint always answers from cache.
+_CC = {
+ "US":("United States",39,-98),"CA":("Canada",56,-106),"MX":("Mexico",23,-102),"BR":("Brazil",-10,-52),"AR":("Argentina",-34,-64),
+ "CL":("Chile",-33,-71),"CO":("Colombia",4,-72),"PE":("Peru",-9,-75),"VE":("Venezuela",7,-66),"EC":("Ecuador",-1.8,-78),"PA":("Panama",8.5,-80),
+ "GB":("United Kingdom",54,-2),"IE":("Ireland",53,-8),"FR":("France",46,2),"DE":("Germany",51,10),"NL":("Netherlands",52,5),"BE":("Belgium",50.6,4.6),
+ "LU":("Luxembourg",49.8,6.1),"ES":("Spain",40,-4),"PT":("Portugal",39.5,-8),"IT":("Italy",42.8,12.5),"CH":("Switzerland",46.8,8.2),"AT":("Austria",47.5,14.5),
+ "PL":("Poland",52,19),"CZ":("Czechia",49.8,15.5),"SK":("Slovakia",48.7,19.5),"HU":("Hungary",47,19.5),"RO":("Romania",46,25),"BG":("Bulgaria",42.7,25.5),
+ "GR":("Greece",39,22),"RS":("Serbia",44,21),"HR":("Croatia",45.1,15.2),"SI":("Slovenia",46.1,14.8),"UA":("Ukraine",49,32),"RU":("Russia",60,90),
+ "BY":("Belarus",53.7,27.9),"MD":("Moldova",47,28.5),"SE":("Sweden",62,15),"NO":("Norway",61,9),"FI":("Finland",64,26),"DK":("Denmark",56,10),
+ "IS":("Iceland",64.9,-18.6),"EE":("Estonia",58.6,25),"LV":("Latvia",56.9,24.6),"LT":("Lithuania",55.2,23.9),"CY":("Cyprus",35,33),
+ "TR":("Turkey",39,35),"IL":("Israel",31.5,35),"IR":("Iran",32,53),"IQ":("Iraq",33,44),"SA":("Saudi Arabia",24,45),"AE":("UAE",24,54),"QA":("Qatar",25.3,51.2),
+ "KW":("Kuwait",29.3,47.5),"JO":("Jordan",31,36.5),"LB":("Lebanon",33.9,35.9),"EG":("Egypt",26,30),"NG":("Nigeria",9,8),"ZA":("South Africa",-29,24),
+ "KE":("Kenya",0,38),"MA":("Morocco",32,-6),"DZ":("Algeria",28,3),"TN":("Tunisia",34,9),"GH":("Ghana",7.9,-1.0),"ET":("Ethiopia",9,40),
+ "IN":("India",21,78),"PK":("Pakistan",30,70),"BD":("Bangladesh",24,90),"LK":("Sri Lanka",7.8,80.7),"NP":("Nepal",28.4,84.1),"KZ":("Kazakhstan",48,68),
+ "UZ":("Uzbekistan",41,64),"GE":("Georgia",42,43.5),"AM":("Armenia",40.1,45),"AZ":("Azerbaijan",40.4,47.7),"CN":("China",35,103),"HK":("Hong Kong",22.3,114.2),
+ "TW":("Taiwan",23.7,121),"JP":("Japan",36,138),"KR":("South Korea",36.5,128),"VN":("Vietnam",16,108),"TH":("Thailand",15,101),"MY":("Malaysia",4,102),
+ "SG":("Singapore",1.35,103.8),"ID":("Indonesia",-2,118),"PH":("Philippines",12,122),"KH":("Cambodia",12.6,104.9),"MM":("Myanmar",21,96),
+ "AU":("Australia",-25,134),"NZ":("New Zealand",-41,174),
+}
+_LIVEMAP = {"updated": None, "updated_ts": 0, "points": [], "top_malware": [], "totals": {}, "sources": {}}
+_livemap_lock = threading.Lock()
+_livemap_running = threading.Event()
+_dshield_geo: dict = {}          # ip -> country code (kept for the life of the process)
+_IPV4_RX = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+_LIVEMAP_UA = {"User-Agent": "CNX-GSE-ThreatMap/1.0"}
+
+def _livemap_refresh():
+    points: dict = {}
+    malware = Counter()
+    sources: dict = {}
+
+    def pt(cc):
+        cc = (cc or "").upper()
+        if cc not in _CC:
+            return None
+        name, lat, lon = _CC[cc]
+        return points.setdefault(cc, {"cc": cc, "country": name, "lat": lat, "lon": lon,
+                                      "botnet_c2": 0, "scanners": 0, "malware": {}})
+    # 1) abuse.ch Feodo Tracker — botnet command-and-control servers
+    try:
+        r = requests.get("https://feodotracker.abuse.ch/downloads/ipblocklist.json", timeout=20, headers=_LIVEMAP_UA)
+        r.raise_for_status()
+        data = r.json()
+        data = data if isinstance(data, list) else data.get("blocklist", [])
+        n = 0
+        for d in data:
+            if str(d.get("status", "")).lower() not in ("online", ""):
+                continue
+            p = pt(d.get("country"))
+            if not p:
+                continue
+            p["botnet_c2"] += 1
+            m = str(d.get("malware") or "unknown")
+            p["malware"][m] = p["malware"].get(m, 0) + 1
+            malware[m] += 1
+            n += 1
+        sources["feodo"] = {"ok": True, "count": n}
+    except Exception as e:
+        sources["feodo"] = {"ok": False, "error": str(e)[:120]}
+    # 2) SANS ISC DShield — top attacking IPs (country looked up once per IP, politely)
+    try:
+        r = requests.get("https://isc.sans.edu/api/sources/attacks/50?json", timeout=20, headers=_LIVEMAP_UA)
+        r.raise_for_status()
+        rows = r.json()
+        rows = rows if isinstance(rows, list) else []
+        looked, n = 0, 0
+        for d in rows:
+            ip = str(d.get("source") or d.get("ip") or "").strip()
+            if not _IPV4_RX.match(ip):
+                continue
+            weight = int(d.get("reports") or d.get("count") or d.get("attacks") or 1)
+            cc = _dshield_geo.get(ip)
+            if cc is None and looked < 25:
+                looked += 1
+                try:
+                    g = requests.get(f"https://isc.sans.edu/api/ip/{ip}?json", timeout=10, headers=_LIVEMAP_UA).json()
+                    cc = str((g.get("ip") or g).get("ascountry") or "")
+                except Exception:
+                    cc = ""
+                _dshield_geo[ip] = cc
+                time.sleep(1.1)
+            p = pt(cc)
+            if p:
+                p["scanners"] += weight
+                n += 1
+        sources["dshield"] = {"ok": True, "count": n}
+    except Exception as e:
+        sources["dshield"] = {"ok": False, "error": str(e)[:120]}
+
+    pts = sorted(points.values(), key=lambda x: -(x["botnet_c2"] * 10 + x["scanners"]))
+    with _livemap_lock:
+        _LIVEMAP.update({
+            "updated": datetime.now(timezone.utc).isoformat(), "updated_ts": time.time(),
+            "points": pts, "sources": sources,
+            "top_malware": [{"name": k, "count": v} for k, v in malware.most_common(8)],
+            "totals": {"botnet_c2": sum(p["botnet_c2"] for p in pts), "scanner_ips": sum(1 for p in pts if p["scanners"]),
+                       "countries": len(pts)},
+        })
+
+def _livemap_refresh_safe():
+    try:
+        _livemap_refresh()
+    except Exception as e:
+        log.warning(f"[LIVEMAP] refresh failed: {e}")
+    finally:
+        _livemap_running.clear()
+
+@app.route("/livemap")
+@require_auth
+def livemap():
+    if time.time() - _LIVEMAP["updated_ts"] > 900 and not _livemap_running.is_set():
+        _livemap_running.set()
+        threading.Thread(target=_livemap_refresh_safe, daemon=True).start()
+    with _livemap_lock:
+        snap = dict(_LIVEMAP)
+    snap["warming"] = snap["updated"] is None
+    return jsonify(snap)
+
 @app.route("/health")
 def health():
     return jsonify({"status":"ok","version":"v2","sources":SOURCE_COUNT,"uptime":int(time.time()-START_TIME),
