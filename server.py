@@ -3514,11 +3514,62 @@ def _livemap_refresh():
     except Exception as e:
         sources["dshield"] = {"ok": False, "error": str(e)[:120]}
 
+    # 3) Cloudflare Radar — top attacked countries, attack vectors, web-attack rule categories (needs CF_RADAR_TOKEN)
+    radar = {}
+    tok = os.environ.get("CF_RADAR_TOKEN", "").strip()
+    if not tok:
+        sources["radar"] = {"ok": False, "error": "CF_RADAR_TOKEN not set"}
+    else:
+        base = "https://api.cloudflare.com/client/v4/radar/attacks"
+        hdr = {"Authorization": f"Bearer {tok}", **_LIVEMAP_UA}
+
+        def rget(path, **params):
+            r = requests.get(base + path, headers=hdr, params={"dateRange": "1d", "format": "json", **params}, timeout=20)
+            r.raise_for_status()
+            j = r.json()
+            if not j.get("success", True):
+                raise ValueError(str(j.get("errors"))[:100])
+            return j.get("result") or {}
+
+        def top_loc(res, cc_key, name_key):
+            out = []
+            for x in (res.get("top_0") or [])[:10]:
+                try:
+                    out.append({"cc": x.get(cc_key), "name": x.get(name_key), "pct": round(float(x.get("value")), 1)})
+                except (TypeError, ValueError):
+                    continue
+            return out
+
+        def summ(res):
+            m = res.get("summary_0") or {}
+            out = []
+            for k, v in m.items():
+                try:
+                    out.append({"name": str(k), "pct": round(float(v), 1)})
+                except (TypeError, ValueError):
+                    continue
+            return sorted(out, key=lambda x: -x["pct"])[:8]
+
+        ok_n, errs = 0, []
+        for key, fn in (
+            ("top_attacked", lambda: top_loc(rget("/layer7/top/locations/target", limit=10), "targetCountryAlpha2", "targetCountryName")),
+            ("top_origin",   lambda: top_loc(rget("/layer7/top/locations/origin", limit=10), "originCountryAlpha2", "originCountryName")),
+            ("vectors",      lambda: summ(rget("/layer3/summary/VECTOR"))),
+            ("violations",   lambda: summ(rget("/layer7/summary/MANAGED_RULES"))),
+        ):
+            try:
+                radar[key] = fn()
+                ok_n += 1
+            except Exception as e:
+                radar[key] = []
+                errs.append(f"{key}: {str(e)[:60]}")
+        sources["radar"] = {"ok": ok_n > 0, "count": ok_n, **({"error": "; ".join(errs)} if errs else {})}
+
     pts = sorted(points.values(), key=lambda x: -(x["botnet_c2"] * 10 + x["scanners"]))
     with _livemap_lock:
         _LIVEMAP.update({
             "updated": datetime.now(timezone.utc).isoformat(), "updated_ts": time.time(),
-            "points": pts, "sources": sources,
+            "points": pts, "sources": sources, "radar": radar,
             "top_malware": [{"name": k, "count": v} for k, v in malware.most_common(8)],
             "totals": {"botnet_c2": sum(p["botnet_c2"] for p in pts), "scanner_ips": sum(1 for p in pts if p["scanners"]),
                        "countries": len(pts)},
