@@ -3475,7 +3475,10 @@ def _radar_fetch(rng):
         out = []
         for x in (res.get("top_0") or [])[:10]:
             try:
-                out.append({"cc": x.get(cc_key), "name": x.get(name_key), "pct": round(float(x.get("value")), 1)})
+                cc = str(x.get(cc_key) or "").upper()
+                ll = _CC.get(cc)
+                out.append({"cc": cc, "name": x.get(name_key), "pct": round(float(x.get("value")), 1),
+                            "lat": ll[1] if ll else None, "lon": ll[2] if ll else None})
             except (TypeError, ValueError):
                 continue
         return out
@@ -3489,8 +3492,22 @@ def _radar_fetch(rng):
                 continue
         return sorted(out, key=lambda x: -x["pct"])[:8]
 
+    def pairs():
+        out = []
+        for x in (rget("/layer7/top/attacks", limit=12).get("top_0") or []):
+            o = str(x.get("originCountryAlpha2") or "").upper()
+            t = str(x.get("targetCountryAlpha2") or "").upper()
+            if o in _CC and t in _CC and o != t:
+                try:
+                    out.append({"o": o, "t": t, "on": _CC[o][0], "tn": _CC[t][0], "pct": round(float(x.get("value")), 2),
+                                "olat": _CC[o][1], "olon": _CC[o][2], "tlat": _CC[t][1], "tlon": _CC[t][2]})
+                except (TypeError, ValueError):
+                    continue
+        return out
+
     radar, ok_n, errs = {}, 0, []
     for key, fn in (
+        ("pairs",        pairs),
         ("top_attacked", lambda: top_loc(rget("/layer7/top/locations/target", limit=10), "targetCountryAlpha2", "targetCountryName")),
         ("top_origin",   lambda: top_loc(rget("/layer7/top/locations/origin", limit=10), "originCountryAlpha2", "originCountryName")),
         ("vectors",      lambda: summ(rget("/layer3/summary/VECTOR"))),
