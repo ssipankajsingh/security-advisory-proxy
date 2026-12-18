@@ -3451,6 +3451,69 @@ _dshield_geo: dict = {}          # ip -> country code (kept for the life of the 
 _IPV4_RX = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 _LIVEMAP_UA = {"User-Agent": "CNX-GSE-ThreatMap/1.0"}
 
+_RADAR_RANGES = ("1d", "7d", "30d")
+_RADAR_CACHE: dict = {}          # range -> {"ts","data","src"}
+_radar_busy: set = set()
+
+def _radar_fetch(rng):
+    """Cloudflare Radar panels for one date range. Returns (data, source_status)."""
+    tok = os.environ.get("CF_RADAR_TOKEN", "").strip()
+    if not tok:
+        return {}, {"ok": False, "error": "CF_RADAR_TOKEN not set"}
+    base = "https://api.cloudflare.com/client/v4/radar/attacks"
+    hdr = {"Authorization": f"Bearer {tok}", **_LIVEMAP_UA}
+
+    def rget(path, **params):
+        r = requests.get(base + path, headers=hdr, params={"dateRange": rng, "format": "json", **params}, timeout=20)
+        r.raise_for_status()
+        j = r.json()
+        if not j.get("success", True):
+            raise ValueError(str(j.get("errors"))[:100])
+        return j.get("result") or {}
+
+    def top_loc(res, cc_key, name_key):
+        out = []
+        for x in (res.get("top_0") or [])[:10]:
+            try:
+                out.append({"cc": x.get(cc_key), "name": x.get(name_key), "pct": round(float(x.get("value")), 1)})
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def summ(res):
+        out = []
+        for k, v in (res.get("summary_0") or {}).items():
+            try:
+                out.append({"name": str(k), "pct": round(float(v), 1)})
+            except (TypeError, ValueError):
+                continue
+        return sorted(out, key=lambda x: -x["pct"])[:8]
+
+    radar, ok_n, errs = {}, 0, []
+    for key, fn in (
+        ("top_attacked", lambda: top_loc(rget("/layer7/top/locations/target", limit=10), "targetCountryAlpha2", "targetCountryName")),
+        ("top_origin",   lambda: top_loc(rget("/layer7/top/locations/origin", limit=10), "originCountryAlpha2", "originCountryName")),
+        ("vectors",      lambda: summ(rget("/layer3/summary/VECTOR"))),
+        ("violations",   lambda: summ(rget("/layer7/summary/MANAGED_RULES"))),
+    ):
+        try:
+            radar[key] = fn()
+            ok_n += 1
+        except Exception as e:
+            radar[key] = []
+            errs.append(f"{key}: {str(e)[:60]}")
+    return radar, {"ok": ok_n > 0, "count": ok_n, **({"error": "; ".join(errs)} if errs else {})}
+
+def _radar_bg(rng):
+    try:
+        data, src = _radar_fetch(rng)
+        with _livemap_lock:
+            _RADAR_CACHE[rng] = {"ts": time.time(), "data": data, "src": src}
+    except Exception as e:
+        log.warning(f"[LIVEMAP] radar {rng} failed: {e}")
+    finally:
+        _radar_busy.discard(rng)
+
 def _livemap_refresh():
     points: dict = {}
     malware = Counter()
@@ -3514,56 +3577,10 @@ def _livemap_refresh():
     except Exception as e:
         sources["dshield"] = {"ok": False, "error": str(e)[:120]}
 
-    # 3) Cloudflare Radar — top attacked countries, attack vectors, web-attack rule categories (needs CF_RADAR_TOKEN)
-    radar = {}
-    tok = os.environ.get("CF_RADAR_TOKEN", "").strip()
-    if not tok:
-        sources["radar"] = {"ok": False, "error": "CF_RADAR_TOKEN not set"}
-    else:
-        base = "https://api.cloudflare.com/client/v4/radar/attacks"
-        hdr = {"Authorization": f"Bearer {tok}", **_LIVEMAP_UA}
-
-        def rget(path, **params):
-            r = requests.get(base + path, headers=hdr, params={"dateRange": "1d", "format": "json", **params}, timeout=20)
-            r.raise_for_status()
-            j = r.json()
-            if not j.get("success", True):
-                raise ValueError(str(j.get("errors"))[:100])
-            return j.get("result") or {}
-
-        def top_loc(res, cc_key, name_key):
-            out = []
-            for x in (res.get("top_0") or [])[:10]:
-                try:
-                    out.append({"cc": x.get(cc_key), "name": x.get(name_key), "pct": round(float(x.get("value")), 1)})
-                except (TypeError, ValueError):
-                    continue
-            return out
-
-        def summ(res):
-            m = res.get("summary_0") or {}
-            out = []
-            for k, v in m.items():
-                try:
-                    out.append({"name": str(k), "pct": round(float(v), 1)})
-                except (TypeError, ValueError):
-                    continue
-            return sorted(out, key=lambda x: -x["pct"])[:8]
-
-        ok_n, errs = 0, []
-        for key, fn in (
-            ("top_attacked", lambda: top_loc(rget("/layer7/top/locations/target", limit=10), "targetCountryAlpha2", "targetCountryName")),
-            ("top_origin",   lambda: top_loc(rget("/layer7/top/locations/origin", limit=10), "originCountryAlpha2", "originCountryName")),
-            ("vectors",      lambda: summ(rget("/layer3/summary/VECTOR"))),
-            ("violations",   lambda: summ(rget("/layer7/summary/MANAGED_RULES"))),
-        ):
-            try:
-                radar[key] = fn()
-                ok_n += 1
-            except Exception as e:
-                radar[key] = []
-                errs.append(f"{key}: {str(e)[:60]}")
-        sources["radar"] = {"ok": ok_n > 0, "count": ok_n, **({"error": "; ".join(errs)} if errs else {})}
+    # 3) Cloudflare Radar (24h view is refreshed with the rest; 7d/30d are fetched on demand)
+    radar, sources["radar"] = _radar_fetch("1d")
+    with _livemap_lock:
+        _RADAR_CACHE["1d"] = {"ts": time.time(), "data": radar, "src": sources["radar"]}
 
     pts = sorted(points.values(), key=lambda x: -(x["botnet_c2"] * 10 + x["scanners"]))
     with _livemap_lock:
@@ -3586,11 +3603,21 @@ def _livemap_refresh_safe():
 @app.route("/livemap")
 @require_auth
 def livemap():
+    rng = request.args.get("range", "1d")
+    if rng not in _RADAR_RANGES:
+        rng = "1d"
     if time.time() - _LIVEMAP["updated_ts"] > 900 and not _livemap_running.is_set():
         _livemap_running.set()
         threading.Thread(target=_livemap_refresh_safe, daemon=True).start()
     with _livemap_lock:
         snap = dict(_LIVEMAP)
+        cached = _RADAR_CACHE.get(rng)
+    if rng != "1d" and (not cached or time.time() - cached["ts"] > 900) and rng not in _radar_busy:
+        _radar_busy.add(rng)
+        threading.Thread(target=_radar_bg, args=(rng,), daemon=True).start()
+    snap["radar"] = (cached or {}).get("data", {})
+    snap["radar_range"] = rng
+    snap["radar_warming"] = cached is None
     snap["warming"] = snap["updated"] is None
     return jsonify(snap)
 
