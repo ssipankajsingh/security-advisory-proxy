@@ -1038,6 +1038,11 @@ def match_cnx_stack(advisory: dict) -> dict:
         "" if advisory.get("source") in ("ubuntu", "debian", "redhat") else (advisory.get("source") or ""),
     ]).lower().replace("citirx", "citrix")   # typo seen in a Citrix-authored CVE record
 
+    # Distro notices list every release they cover in the body ("Ubuntu 18.04 ESM", "RHEL 7 ELS").
+    # An old release counts as end-of-life only when the notice title itself is about it.
+    title_text = ((advisory.get("title") or "") + " " + (advisory.get("title_raw") or "")).lower()
+    distro_feed = advisory.get("source") in ("ubuntu", "debian", "redhat")
+
     matched_vendors = set()
     matched_tier = None
     tier_vendor = None
@@ -1070,7 +1075,7 @@ def match_cnx_stack(advisory: dict) -> dict:
         matched_vendors.add(vendor_key)
         matched_tier = CNX_STACK[vendor_key]["tier"]
         tier_vendor = vendor_key
-        if prod_eol:
+        if prod_eol and not (distro_feed and vendor_key == "linux" and prod_kw not in title_text):
             is_eol = True
             eol_products.append(prod_kw)
 
