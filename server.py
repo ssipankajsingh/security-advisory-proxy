@@ -1000,6 +1000,11 @@ def _build_cnx_lookup():
 _CNX_RX = None
 _build_cnx_lookup()
 
+# These vendor names are too broad on their own: "Linux" is just a platform in a Chrome/Firefox/Zoom
+# release note, and Adobe ships Experience Manager / ColdFusion / Commerce that are not in the
+# inventory. They count only when a specific inventory product (not the bare vendor word) is named.
+_CNX_NEEDS_PRODUCT = {"linux", "adobe"}
+
 # A vendor's default tier is wrong for some of its products (Palo Alto: firewall vs Cortex XDR agent,
 # Citrix: NetScaler ADC vs Workspace app, Microsoft: Windows Server vs Office, VMware: ESXi vs Horizon
 # Client, Fortinet: FortiGate vs FortiClient). First matching rule wins; no match → the vendor default.
@@ -1053,18 +1058,29 @@ def match_cnx_stack(advisory: dict) -> dict:
 
     # Product-level match (ambiguous names need their vendor named too)
     product_vendors = set()
+    strong_vendors = set()      # vendors with a product hit that is not just the vendor word itself
     for prod_kw, vendor_key, prod_eol in _CNX_PRODUCT_KEYWORDS:
         if prod_kw not in found:
             continue
         if prod_kw in _CNX_AMBIGUOUS and vendor_key not in named_vendors:
             continue
         product_vendors.add(vendor_key)
+        if prod_kw not in _CNX_VENDOR_KEYWORDS:
+            strong_vendors.add(vendor_key)
         matched_vendors.add(vendor_key)
         matched_tier = CNX_STACK[vendor_key]["tier"]
         tier_vendor = vendor_key
         if prod_eol:
             is_eol = True
             eol_products.append(prod_kw)
+
+    # Broad vendor names need a real product hit (see _CNX_NEEDS_PRODUCT)
+    for v in _CNX_NEEDS_PRODUCT:
+        if v in matched_vendors and v not in strong_vendors:
+            matched_vendors.discard(v)
+    if matched_vendors and tier_vendor not in matched_vendors:
+        tier_vendor = sorted(matched_vendors)[0]
+        matched_tier = CNX_STACK[tier_vendor]["tier"]
 
     # Vendor-authored CVE records (oem_*) cover the vendor's whole portfolio — count them
     # only when a product in the CNX inventory is named. (Adobe: 542 CVEs, 142 for products
