@@ -1003,7 +1003,7 @@ _build_cnx_lookup()
 # These vendor names are too broad on their own: "Linux" is just a platform in a Chrome/Firefox/Zoom
 # release note, and Adobe ships Experience Manager / ColdFusion / Commerce that are not in the
 # inventory. They count only when a specific inventory product (not the bare vendor word) is named.
-_CNX_NEEDS_PRODUCT = {"linux", "adobe"}
+_CNX_NEEDS_PRODUCT = {"linux", "adobe", "apache"}
 
 # A vendor's default tier is wrong for some of its products (Palo Alto: firewall vs Cortex XDR agent,
 # Citrix: NetScaler ADC vs Workspace app, Microsoft: Windows Server vs Office, VMware: ESXi vs Horizon
