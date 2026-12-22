@@ -875,14 +875,14 @@ CNX_STACK = {
         ]
     },
     "palo alto": {
-        "tier": "endpoint",
+        "tier": "network",          # PAN-OS / Prisma / GlobalProtect gateways are firewalls (Cortex XDR → endpoint, see _TIER_RULES)
         "products": ["GlobalProtect","PAN-OS","Cortex XDR","Prisma"],
         "eol_products": [
             "GlobalProtect 5.2",  # 5.2.12 in estate — EOL
         ]
     },
     "ivanti": {
-        "tier": "endpoint",
+        "tier": "network",          # Connect Secure / Pulse Secure are VPN gateways
         "products": ["Pulse Secure","Ivanti Connect Secure","Ivanti VPN",
                      "Ivanti Secure Access","Pulse Application Launcher"],
         "eol_products": [
@@ -1000,6 +1000,22 @@ def _build_cnx_lookup():
 _CNX_RX = None
 _build_cnx_lookup()
 
+# A vendor's default tier is wrong for some of its products (Palo Alto: firewall vs Cortex XDR agent,
+# Citrix: NetScaler ADC vs Workspace app, Microsoft: Windows Server vs Office, VMware: ESXi vs Horizon
+# Client, Fortinet: FortiGate vs FortiClient). First matching rule wins; no match → the vendor default.
+_TIER_RULES = {
+    "palo alto": [(r"cortex xdr|\btraps\b|globalprotect app", "endpoint")],
+    "citrix":    [(r"netscaler|citrix adc|citrix gateway|application delivery controller", "network")],
+    "fortinet":  [(r"fortigate|fortios|fortimanager|fortianalyzer|fortinac|fortiproxy|fortiswitch|fortiweb", "network"),
+                  (r"forticlient", "endpoint")],
+    "microsoft": [(r"windows server|sql server|active directory|domain controller|\biis\b|exchange server|system center|sccm|hyper-v|sharepoint", "server"),
+                  (r"\boffice\b|outlook|\bexcel\b|powerpoint|onenote|onedrive|microsoft edge|skype for business|microsoft teams|\bvisio\b|\bpublisher\b", "endpoint")],
+    "vmware":    [(r"\besxi?\b|vcenter|vsphere|\bnsx\b|aria", "server"),
+                  (r"horizon client|workspace one|vmware tools|workstation|fusion", "endpoint")],
+    "adobe":     [(r"experience manager|coldfusion|commerce|magento", "app")],
+}
+_TIER_RULES = {v: [(re.compile(rx), t) for rx, t in rules] for v, rules in _TIER_RULES.items()}
+
 
 def match_cnx_stack(advisory: dict) -> dict:
     """
@@ -1019,6 +1035,7 @@ def match_cnx_stack(advisory: dict) -> dict:
 
     matched_vendors = set()
     matched_tier = None
+    tier_vendor = None
     is_eol = False
     eol_products = []
 
@@ -1032,6 +1049,7 @@ def match_cnx_stack(advisory: dict) -> dict:
     for vendor_key in named_vendors:
         matched_vendors.add(vendor_key)
         matched_tier = CNX_STACK[vendor_key]["tier"]
+        tier_vendor = vendor_key
 
     # Product-level match (ambiguous names need their vendor named too)
     product_vendors = set()
@@ -1043,6 +1061,7 @@ def match_cnx_stack(advisory: dict) -> dict:
         product_vendors.add(vendor_key)
         matched_vendors.add(vendor_key)
         matched_tier = CNX_STACK[vendor_key]["tier"]
+        tier_vendor = vendor_key
         if prod_eol:
             is_eol = True
             eol_products.append(prod_kw)
@@ -1060,6 +1079,7 @@ def match_cnx_stack(advisory: dict) -> dict:
         matched_vendors &= product_vendors & {oem_vendor}
         if matched_vendors:
             matched_tier = CNX_STACK[oem_vendor]["tier"]
+            tier_vendor = oem_vendor
 
     # News articles mention vendors in passing ("Apache Axis", "Microsoft said…"): tag only
     # when an inventory product is named, not on the vendor name alone.
@@ -1069,6 +1089,13 @@ def match_cnx_stack(advisory: dict) -> dict:
         matched_vendors &= strict
         if matched_vendors and not any(CNX_STACK[v]["tier"] == matched_tier for v in matched_vendors):
             matched_tier = CNX_STACK[sorted(matched_vendors)[0]]["tier"]
+            tier_vendor = sorted(matched_vendors)[0]
+
+    # Product-aware tier (see _TIER_RULES)
+    for rx, t in _TIER_RULES.get(tier_vendor, ()):
+        if rx.search(text):
+            matched_tier = t
+            break
 
     # Special: Log4j is critical — always flag
     if (oem_vendor in (None, "apache")) and (
