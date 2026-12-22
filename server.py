@@ -1050,6 +1050,16 @@ def match_cnx_stack(advisory: dict) -> dict:
     eol_products = []
 
     found = {m.group(1) for m in _CNX_RX.finditer(text)}   # whole-word hits only
+    # A vendor named only in the summary is usually a passing mention ("browsers such as Firefox",
+    # "runs on Linux", a Siemens notice citing a Microsoft component). For structured advisories the
+    # vendor/product must appear in the advisory's own vendor, title, product or source fields.
+    # Distro feeds (their text is all package names) and news items keep their own rules.
+    if not advisory.get("isNews") and advisory.get("source") not in ("ubuntu", "debian", "redhat"):
+        own_text = " ".join([
+            advisory.get("vendor") or "", advisory.get("title") or "", advisory.get("title_raw") or "",
+            " ".join(advisory.get("products") or []), advisory.get("source") or "",
+        ]).lower().replace("citirx", "citrix")
+        found &= {m.group(1) for m in _CNX_RX.finditer(own_text)}
     # "BOSH vCenter CPI" is a Tanzu/BOSH plugin, not vCenter itself
     if "vcenter cpi" in text:
         found.discard("vcenter")
