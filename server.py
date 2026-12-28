@@ -3696,10 +3696,19 @@ def livemap():
     snap["warming"] = snap["updated"] is None
     return jsonify(snap)
 
+def _peak_rss_mb():
+    """Highest resident memory this process has reached (MB). Linux reports KB; None where unsupported."""
+    try:
+        import resource
+        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+    except Exception:
+        return None
+
 @app.route("/health")
 def health():
     return jsonify({"status":"ok","version":"v2","sources":SOURCE_COUNT,"uptime":int(time.time()-START_TIME),
-                    "rss_mb":_rss_mb(),"refreshing":_bg_refresh_running.is_set() or _fetch_in_progress.is_set()})
+                    "rss_mb":_rss_mb(),"peak_rss_mb":_peak_rss_mb(),
+                    "refreshing":_bg_refresh_running.is_set() or _fetch_in_progress.is_set()})
 
 @app.route("/auth/verify", methods=["POST"])
 def auth_verify():
