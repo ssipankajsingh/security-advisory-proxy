@@ -241,6 +241,41 @@ def supa_delete_saved_search(search_id:int) -> bool:
         return r.status_code in (200,204)
     except Exception as e: log.debug(f"[saved_searches] {e}"); return False
 
+def supa_search_archive(limit:int=200, offset:int=0, severity:str="", source:str="",
+                        days_back:int=365, q:str=""):
+    """Server-side archive search with paging and an exact total.
+    Returns (items, total) or None when Supabase rejects the query (caller falls back to the
+    older two-query loader). Same archive definition as supa_load_archived: rows flagged
+    archived, or not yet flagged but first fetched more than ARCHIVE_AFTER_DAYS ago."""
+    if not (SUPABASE_URL and SUPABASE_KEY): return None
+    try:
+        now_dt     = datetime.now(timezone.utc)
+        cutoff_old = (now_dt - timedelta(days=days_back)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cutoff_arc = (now_dt - timedelta(days=ARCHIVE_AFTER_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        archived = f"or(is_archived.eq.true,fetched_at.lte.{cutoff_arc})"
+        conds = [archived]
+        q = re.sub(r"[^\w .:/\-]", " ", q or "")[:60].strip()     # keep PostgREST syntax characters out
+        if len(q) >= 2:
+            fields = ("id", "data->>title", "data->>cve", "data->>vendor", "data->>summary")
+            conds.append("or(" + ",".join(f"{f}.ilike.*{q}*" for f in fields) + ")")
+        params = {"select": "data", "fetched_at": f"gte.{cutoff_old}", "and": "(" + ",".join(conds) + ")",
+                  "order": "fetched_at.desc", "limit": limit, "offset": max(0, offset)}
+        if severity: params["severity"] = f"eq.{severity}"
+        if source:   params["source"] = f"eq.{source}"
+        hdr = {**supa_headers(), "Prefer": "count=exact"}
+        r = requests.get(f"{SUPABASE_URL}/rest/v1/advisory_cache", params=params, headers=hdr, timeout=20)
+        if r.status_code not in (200, 206):
+            log.warning(f"[ARCHIVE] search query rejected: HTTP {r.status_code} {r.text[:120]}")
+            return None
+        items = [row["data"] for row in r.json() if row.get("data") and row["data"].get("id")]
+        total = len(items)
+        m = re.search(r"/(\d+)$", r.headers.get("Content-Range", ""))
+        if m: total = int(m.group(1))
+        return items, total
+    except Exception as e:
+        log.warning(f"[ARCHIVE] search failed: {e}")
+        return None
+
 def supa_load_archived(limit:int=200, offset:int=0, severity:str="",
                         source:str="", days_back:int=365) -> list:
     """
@@ -3750,13 +3785,24 @@ def delete_saved_search(sid):
 @app.route("/archive")
 @require_auth
 def get_archive():
-    items = supa_load_archived(
-        limit    = _clamp_int(request.args.get("limit"), 200, 1, 1000),
-        offset   = int(request.args.get("offset",0)),
-        severity = request.args.get("severity",""),
-        source   = request.args.get("source",""),
-        days_back= _clamp_int(request.args.get("days"), 365, 1, 3650))
-    return jsonify({"total":len(items),"advisories":items,"source":"archive"})
+    limit     = _clamp_int(request.args.get("limit"), 200, 1, 1000)
+    offset    = _clamp_int(request.args.get("offset"), 0, 0, 1000000)
+    days_back = _clamp_int(request.args.get("days"), 365, 1, 3650)
+    severity  = request.args.get("severity","")
+    source    = request.args.get("source","")
+    q         = request.args.get("q","")
+    if severity not in ("", "Critical", "High", "Medium", "Low"): severity = ""
+    if not re.fullmatch(r"[\w.\-]{0,60}", source): source = ""
+    res = supa_search_archive(limit=limit, offset=offset, severity=severity, source=source, days_back=days_back, q=q)
+    if res is not None:
+        items, total = res
+        return jsonify({"total":total,"returned":len(items),"offset":offset,"advisories":items,"source":"archive"})
+    # Fallback: older two-query loader (no paging; filter the search term here)
+    items = supa_load_archived(limit=limit, offset=offset, severity=severity, source=source, days_back=days_back)
+    ql = (q or "").strip().lower()
+    if len(ql) >= 2:
+        items = [a for a in items if any(ql in str(a.get(f) or "").lower() for f in ("id","title","cve","vendor","summary"))]
+    return jsonify({"total":len(items),"returned":len(items),"offset":0,"advisories":items,"source":"archive","fallback":True})
 
 @app.route("/cve-context/<cve_id>")
 @require_auth
