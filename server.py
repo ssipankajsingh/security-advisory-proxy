@@ -11,7 +11,7 @@ from functools import wraps
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import feedparser, requests
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 from flask_compress import Compress
 from cachetools import TTLCache
@@ -3899,6 +3899,26 @@ def sources():
 
 # Track background refresh so we never run two at once
 _bg_refresh_running = threading.Event()   # set = refresh in progress
+# Bandwidth guard: a forced refresh (every dashboard page load sends force=true) re-fetches all feeds and
+# re-writes ~15k rows to Supabase. Allow one per window; other callers just get the cache.
+_FORCE_MIN_GAP_S = 600
+_last_force_refresh = 0.0
+
+def _advisories_response(result):
+    """JSON body + ETag. If the client already has this exact list, send 304 (no body) — most
+    auto-refreshes find nothing new, so this removes most of the download."""
+    adv_json = json.dumps(result.get("advisories", []), separators=(",", ":"), default=str)
+    tag = hashlib.md5(adv_json.encode("utf-8")).hexdigest()
+    inm = (request.headers.get("If-None-Match") or "").replace("W/", "").replace('"', "")
+    if inm and tag in inm:
+        r = Response(status=304)
+    else:
+        body = '{"total":%d,"generated":%s,"source":%s,"advisories":%s}' % (
+            int(result.get("total", 0)), json.dumps(result.get("generated")), json.dumps(result.get("source")), adv_json)
+        r = Response(body, mimetype="application/json")
+    r.headers["ETag"] = '"%s"' % tag
+    r.headers["Cache-Control"] = "private, no-cache"
+    return r
 
 @app.route("/advisories")
 @require_auth
@@ -3947,8 +3967,13 @@ def advisories():
 
                 # ── Step 2: background refresh (decoupled from response) ──
                 # Runs when: force=true, OR cache was empty (cold start)
+                global _last_force_refresh
+                if force and cached and time.time() - _last_force_refresh < _FORCE_MIN_GAP_S:
+                    log.info("[ADVISORIES] Forced refresh skipped (one ran in the last %ds) — serving cache" % _FORCE_MIN_GAP_S)
+                    force = False
                 should_refresh = force or not cached
                 if should_refresh and not _bg_refresh_running.is_set():
+                    _last_force_refresh = time.time()
                     _bg_refresh_running.set()
                     def _bg_refresh():
                         try:
@@ -3971,7 +3996,7 @@ def advisories():
                 elif should_refresh:
                     log.info("[ADVISORIES] Background refresh already running — skipping duplicate")
 
-                return jsonify(result)
+                return _advisories_response(result)
 
             else:
                 # ── Another thread is loading cache — wait and share result ─
@@ -3979,7 +4004,7 @@ def advisories():
                 got = _advisories_event.wait(timeout=10)  # cache read is fast; 10s plenty
                 if got and _advisories_result:
                     log.info(f"[ADVISORIES] Coalesced: {_advisories_result.get('total',0)} items")
-                    return jsonify(_advisories_result)
+                    return _advisories_response(_advisories_result)
                 # Timeout on cache read — return whatever we have or empty
                 log.warning("[ADVISORIES] Coalescing timeout on cache read")
                 if _advisories_result:
