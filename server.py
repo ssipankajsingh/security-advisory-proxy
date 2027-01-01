@@ -1670,6 +1670,13 @@ def _src_priority(source:str) -> int:
     return SOURCE_PRIORITY.get(source, 5)
 
 
+_GENERIC_TITLE_RX = re.compile(
+    r"advance notification|bundled (?:security )?publication|security advisories? (?:bundle|roll-?up)|"
+    r"^\s*\w[\w ]{0,30} security (?:advisories|updates|bulletins?) (?:for|-|—)\s+\w+ \d{4}\s*$", re.I)
+def _is_generic_title(t) -> bool:
+    """A publication notice / roll-up headline rather than a description of one vulnerability."""
+    return bool(t) and bool(_GENERIC_TITLE_RX.search(str(t)))
+
 def dedupe_and_enrich(items:list) -> list:
     """
     Cross-source CVE deduplication with intelligent field merging.
@@ -1757,7 +1764,8 @@ def dedupe_and_enrich(items:list) -> list:
                     ex["description"] = a["description"]
                 if a.get("summary") and not ex.get("summary"):
                     ex["summary"] = a["summary"]
-                if a.get("title") and new_priority > ex_priority and len(a.get("title","")) > 10:
+                if a.get("title") and new_priority > ex_priority and len(a.get("title","")) > 10 \
+                        and not _is_generic_title(a.get("title")):
                     ex["title"] = a["title"]  # higher priority source has better title
             else:
                 # Lower priority: fill gaps only, never overwrite
@@ -1766,6 +1774,12 @@ def dedupe_and_enrich(items:list) -> list:
                 if not ex.get("summary")     and a.get("summary"):     ex["summary"]     = a["summary"]
                 if ex.get("severity","Unknown") == "Unknown" and a.get("severity","Unknown") != "Unknown":
                     ex["severity"] = a["severity"]
+
+            # A notice-style headline ("Advance Notification for Publication of ...") never beats a
+            # title that names the actual vulnerability, whichever source has the higher priority
+            if _is_generic_title(ex.get("title")) and a.get("title") and not _is_generic_title(a.get("title")) \
+                    and len(a["title"]) > 10:
+                ex["title"] = a["title"]
 
             # Always take KEV enrichment fields from KEV sources
             if src in ("cisa_kev","CISA KEV","vulncheck_kev"):
